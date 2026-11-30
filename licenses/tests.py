@@ -243,3 +243,19 @@ class ThreeStageFlowTests(TestCase):
         self.signer.save()
         with self.assertRaises(Exception):
             PermitDocumentCreateSerializer().validate_signer(self.signer)
+
+
+class DesignatedApproverTests(ThreeStageFlowTests):
+    def test_designated_approver_and_leave(self):
+        from workflow.models import ApproverPermission, DocumentWorkflowConfig
+        other = self.nobody
+        ApproverPermission.objects.create(user=other, doc_type="xususi_lisenziya", can_approve=True)
+        DocumentWorkflowConfig.objects.create(doc_type="xususi_lisenziya", stage2_user=self.approver)
+        doc = self._doc(self.op1, status="gozleyir", stage=2)
+        from licenses.views import _user_can_approve_document as can
+        self.assertTrue(can(self.approver, doc))
+        self.assertFalse(can(other, doc))          # seçilmiş şəxs var - yalnız o
+        self.approver.on_leave = True
+        self.approver.save()
+        self.assertTrue(can(other, doc))           # seçilmiş şəxs məzuniyyətdə - hüququ olan hamı
+        self.assertFalse(can(self.approver, doc))

@@ -49,25 +49,52 @@ def _send(users, title, body, link):
         _send_email_async(u.email, title, body)
 
 
+def _config(document):
+    from workflow.models import DocumentWorkflowConfig
+    return DocumentWorkflowConfig.objects.filter(doc_type=config_doc_type(document.doc_type)).first()
+
+
+def designated_approver(document):
+    """Təsdiq axını ekranında bu sənəd növü üçün konkret təsdiq edən seçilibsə (və məzuniyyətdə deyilsə) - o."""
+    cfg = _config(document)
+    u = cfg.stage2_user if cfg and cfg.stage2_user_id else None
+    return u if u and u.is_active and not u.is_on_leave else None
+
+
+def designated_signer(document):
+    """İmzalayan: sənəddə seçilmiş şəxs, yoxsa 'Təsdiq axını' ekranında seçilmiş şəxs (məzuniyyətdə deyilsə)."""
+    cfg = _config(document)
+    for u in (document.signer if document.signer_id else None, cfg.signer_user if cfg and cfg.signer_user_id else None):
+        if u and u.is_active and not u.is_on_leave:
+            return u
+    return None
+
+
 def approver_users(document):
-    """2-ci mərhələ (Təsdiq): bu kateqoriya üzrə təsdiq hüququ (ApproverPermission) olan istifadəçilər."""
+    """2-ci mərhələ (Təsdiq): seçilmiş təsdiq edən varsa - yalnız o, yoxsa bu kateqoriya üzrə təsdiq hüququ olanlar."""
     from authentication.models import User
     from workflow.models import ApproverPermission
 
+    chosen = designated_approver(document)
+    if chosen:
+        return [chosen]
     ids = ApproverPermission.objects.filter(
         doc_type=config_doc_type(document.doc_type), can_approve=True,
     ).values_list("user_id", flat=True)
-    return list(User.objects.filter(id__in=ids, is_active=True))
+    users = list(User.objects.filter(id__in=ids, is_active=True))
+    # hamı məzuniyyətdədirsə sənəd ilişib qalmasın deyə hamısı qalır
+    return [u for u in users if not u.is_on_leave] or users
 
 
 def signer_users(document):
-    """3-cü mərhələ (İmzalama): sənəddə imzalayan seçilibsə (və məzuniyyətdə deyilsə) - yalnız o,
-    əks halda imza hüququ (can_sign) olan bütün istifadəçilər."""
+    """3-cü mərhələ (İmzalama): seçilmiş imzalayan varsa - yalnız o, əks halda imza hüququ olan (məzuniyyətdə olmayan) hamı."""
     from authentication.models import User
 
-    if document.signer_id and document.signer.is_active and not document.signer.is_on_leave:
-        return [document.signer]
-    return list(User.objects.filter(can_sign=True, is_active=True))
+    chosen = designated_signer(document)
+    if chosen:
+        return [chosen]
+    users = list(User.objects.filter(can_sign=True, is_active=True))
+    return [u for u in users if not u.is_on_leave] or users
 
 
 def notify_stage2_reviewer(document) -> None:

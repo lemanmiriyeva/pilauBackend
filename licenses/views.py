@@ -95,12 +95,11 @@ def _user_can_approve_document(user, document, config=None) -> bool:
     """
     if user.is_superuser:
         return True
+    from workflow.notify import approver_users, signer_users
     if document.approval_stage == 2:
-        return ApproverPermission.objects.filter(
-            user=user, can_approve=True, doc_type=config_doc_type(document.doc_type),
-        ).exists()
+        return any(u.id == user.id for u in approver_users(document))
     if document.approval_stage == 3:
-        return bool(user.can_sign and user.is_active)
+        return any(u.id == user.id for u in signer_users(document))
     return False
 
 
