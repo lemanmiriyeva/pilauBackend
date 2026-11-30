@@ -63,13 +63,13 @@ class IssueDateTests(APITestCase):
 class LegacyImportModeTests(APITestCase):
     def _create(self):
         from organizations.models import Organization
-        org = Organization.objects.create(full_name="Legacy Org", voen="1000000077")
-        admin = User.objects.create_user("legacy", "l@x.az", "pw", is_staff=True, organization=org)
+        org, _ = Organization.objects.get_or_create(voen="1000000077", defaults={"full_name": "Legacy Org"})
+        admin, _ = User.objects.get_or_create(username="legacy", defaults={"email": "l@x.az", "is_staff": True, "organization": org})
         self.client.force_authenticate(admin)
         return self.client.post("/api/licenses/permit-documents/", {
             "doc_type": "xususi_lisenziya", "organization": org.id, "submission_mode": "file",
             "applicant_name": "Legacy Org", "voen": "1000000077",
-            "form_data": {"mehsulun_novu": "X", "lisenziya_tipi": "t", "fealiyyet_sahesi": "herbi_texnika",
+            "form_data": {"lisenziya_nomresi": "L-001", "mehsulun_novu": "X", "lisenziya_tipi": "t", "fealiyyet_sahesi": "herbi_texnika",
                           "istinad_maddesi_bendleri": ["a"]},
         }, format="json")
 
@@ -81,6 +81,13 @@ class LegacyImportModeTests(APITestCase):
         self.assertEqual(r.json()["status"], "aktiv")
         self.assertTrue(r.json()["certificate_id"])
         self.assertTrue(r.json()["issue_date"])
+        self.assertEqual(r.json()["number"], "L-001")  # sənəd nömrəsi = əl ilə yazılan lisenziya nömrəsi
+
+    def test_manual_number_required_and_unique(self):
+        r = self._create()
+        self.assertEqual(r.status_code, 201, r.content)
+        r2 = self._create()  # eyni nömrə
+        self.assertEqual(r2.status_code, 400)
 
     def test_draft_when_mode_off(self):
         from django.test import override_settings

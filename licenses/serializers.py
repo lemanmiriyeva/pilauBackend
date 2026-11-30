@@ -151,6 +151,12 @@ class PermitDocumentCreateSerializer(serializers.ModelSerializer):
                 missing.append(f["label"])
         if missing:
             raise serializers.ValidationError({"form_data": f"Bu sahələr tələb olunur: {', '.join(missing)}"})
+        manual = str(form_data.get("lisenziya_nomresi") or "").strip()
+        if manual:
+            if len(manual) > 30:
+                raise serializers.ValidationError({"form_data": "Lisenziya nömrəsi 30 simvoldan çox ola bilməz."})
+            if PermitDocument.objects.filter(number__iexact=manual).exists():
+                raise serializers.ValidationError({"form_data": f"{manual} nömrəli lisenziya artıq mövcuddur."})
         return attrs
 
     def create(self, validated_data):

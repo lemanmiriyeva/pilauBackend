@@ -173,7 +173,9 @@ class PermitDocument(models.Model):
             }
 
         if not self.number:
-            self.number = _default_number(self.doc_type)
+            # Lisenziya nömrəsi əl ilə daxil edilir - sənəd nömrəsi də həmin dəyərdir.
+            manual = str((self.form_data or {}).get("lisenziya_nomresi") or "").strip()
+            self.number = manual[:30] if manual and self.doc_type in APPROVAL_LISENZIYA_TYPES else _default_number(self.doc_type)
         # Bu kateqoriyada mərhələli təsdiq söndürülübsə, yeni sənəd birbaşa aktiv olaraq
         # yaradılır - bax ApprovalSettings, licenses/views.py PermitDocumentCreateSerializer.
         if creating and self.status == "gozleyir" and not ApprovalSettings.get_for(self.doc_type).staged_approval_enabled:
