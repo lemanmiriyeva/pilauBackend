@@ -135,3 +135,24 @@ class BendSentenceTests(TestCase):
         )
         self.assertEqual(_bend_sentence(["bend_silah_4"]), "Döyüş təyinatlı hərbi silahın saxlanılmasını")
         self.assertEqual(_bend_sentence([]), "")
+
+
+class BendCategoryTests(TestCase):
+    def test_category_by_activity(self):
+        from licenses.field_schema import compute_lisenziya_kateqoriya as c
+        all_texnika = [f"bend_texnika_{n}" for n in range(1, 6)]
+        self.assertEqual(c(all_texnika, "herbi_texnika"), "umumi_lisenziya")
+        self.assertEqual(c(all_texnika[:1], "herbi_texnika"), "xususi_lisenziya")
+        self.assertEqual(c(all_texnika[:3], "herbi_texnika"), "xususi_lisenziya")
+        self.assertEqual(c(all_texnika, "silah"), "xususi_lisenziya")  # yanlış sahənin bəndləri sayılmır
+        self.assertEqual(c([f"bend_silah_{n}" for n in range(1, 6)], "silah"), "umumi_lisenziya")
+
+    def test_save_drops_foreign_bends(self):
+        from licenses.models import PermitDocument
+        d = PermitDocument(doc_type="xususi_lisenziya", form_data={
+            "fealiyyet_sahesi": "silah",
+            "istinad_maddesi_bendleri": [f"bend_silah_{n}" for n in range(1, 6)] + ["bend_texnika_1"],
+        })
+        d.save()
+        self.assertEqual(d.doc_type, "umumi_lisenziya")
+        self.assertNotIn("bend_texnika_1", d.form_data["istinad_maddesi_bendleri"])

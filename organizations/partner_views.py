@@ -1,13 +1,13 @@
-"""Partnyor şirkətlər (təşkilatlarla many-to-many).
+"""Vendor şirkətlər (təşkilatlarla many-to-many).
 
 GET/POST         /api/organizations/partners/?q=&organization=
 GET/PATCH/DELETE /api/organizations/partners/<pk>/
-GET              /api/organizations/<id>/partners/          - yalnız həmin təşkilatın partnyorları
+GET              /api/organizations/<id>/partners/          - yalnız həmin təşkilatın vendorları
 POST             /api/organizations/<id>/partners/          - {"partner_ids": [..]} təşkilata təyin et
 DELETE           /api/organizations/<id>/partners/<pid>/    - təyinatı götür
 
 Yazma yalnız Nazirlik admini üçündür; oxuma - istifadəçinin görünürlük dairəsindəki təşkilatların
-partnyorları. Hər dəyişiklik audit jurnalına yazılır.
+vendorları. Hər dəyişiklik audit jurnalına yazılır.
 """
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
@@ -161,7 +161,7 @@ class OrganizationPartnerView(APIView):
             raise ValidationError({"partner_ids": "Siyahı göndərin."})
         items = PartnerCompany.objects.filter(pk__in=ids)
         org.partner_companies.add(*items)
-        _log(request, "PARTNER_ASSIGNED", f"teşkilat={org.full_name!r} (id={org.id}) partnyorlar={[i.name for i in items]}")
+        _log(request, "PARTNER_ASSIGNED", f"teşkilat={org.full_name!r} (id={org.id}) vendorlar={[i.name for i in items]}")
         return Response({"assigned": items.count()}, status=201)
 
 
@@ -173,5 +173,5 @@ class OrganizationPartnerUnassignView(APIView):
         org = get_object_or_404(Organization, pk=pk)
         item = get_object_or_404(PartnerCompany, pk=partner_id)
         org.partner_companies.remove(item)
-        _log(request, "PARTNER_UNASSIGNED", f"teşkilat={org.full_name!r} (id={org.id}) partnyor={item.name!r} (id={item.id})")
+        _log(request, "PARTNER_UNASSIGNED", f"teşkilat={org.full_name!r} (id={org.id}) vendor={item.name!r} (id={item.id})")
         return Response(status=204)

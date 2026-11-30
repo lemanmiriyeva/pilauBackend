@@ -294,8 +294,8 @@ class OrganizationTurnover(models.Model):
         indexes = [models.Index(fields=["scope", "direction", "date"])]
 
 class PartnerCompany(models.Model):
-    """Partnyor şirkət. Many-to-many: bir təşkilatın bir neçə partnyor şirkəti ola bilər,
-    bir partnyor şirkət də bir neçə təşkilatla işləyə bilər."""
+    """Vendor şirkət. Many-to-many: bir təşkilatın bir neçə vendor şirkəti ola bilər,
+    bir vendor şirkət də bir neçə təşkilatla işləyə bilər."""
     name = models.CharField("Şirkətin adı", max_length=255)
     voen = models.CharField("VÖEN / qeydiyyat nömrəsi", max_length=30, blank=True)
     country = models.CharField("Ölkə", max_length=100, blank=True)
@@ -310,8 +310,8 @@ class PartnerCompany(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        verbose_name = "Partnyor şirkət"
-        verbose_name_plural = "Partnyor şirkətlər"
+        verbose_name = "Vendor şirkət"
+        verbose_name_plural = "Vendor şirkətlər"
         ordering = ["name"]
 
     def __str__(self):

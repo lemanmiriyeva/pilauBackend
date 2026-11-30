@@ -34,8 +34,8 @@ teskilatlar, _ = Module.objects.get_or_create(
 Module.objects.get_or_create(
     key="partnyor-sirketler", parent=None,
     defaults={
-        "title": "Partnyor şirkətlər",
-        "description": "Partnyor şirkətlərin qeydiyyatı və təşkilatlarla əlaqələndirilməsi.",
+        "title": "Vendor şirkətlər",
+        "description": "Vendor şirkətlərin qeydiyyatı və təşkilatlarla əlaqələndirilməsi.",
         "icon": "apartment",
         "order": 5,
     },

@@ -105,10 +105,26 @@ LISENZIYA_KATEQORIYA_LABELS = {
 }
 
 
-def compute_lisenziya_kateqoriya(selected_bend_keys) -> str:
-    all_keys = {b["key"] for b in ISTINAD_MADDESI_BENDLERI}
+# Fəaliyyət sahəsi -> istinad maddəsi bəndlərinin qrupu (yalnız seçilmiş sahənin bəndləri açılır)
+ACTIVITY_TO_BEND_GROUP = {
+    "herbi_texnika": "texnika",
+    "silah": "silah",
+    "doyus_sursati": "sursat",
+}
+
+
+def bend_keys_for_activity(fealiyyet_sahesi=None) -> set:
+    """Seçilmiş fəaliyyət sahəsinə aid bənd açarları (sahə bilinmirsə - hamısı)."""
+    group = ACTIVITY_TO_BEND_GROUP.get(fealiyyet_sahesi)
+    return {b["key"] for b in ISTINAD_MADDESI_BENDLERI if group is None or b["group"] == group}
+
+
+def compute_lisenziya_kateqoriya(selected_bend_keys, fealiyyet_sahesi=None) -> str:
+    """Seçilmiş fəaliyyət sahəsinin BÜTÜN bəndləri işarələnibsə - Ümumi, əks halda (bir və ya
+    bir neçə, amma hamısı deyil) - Xüsusi lisenziya."""
+    area_keys = bend_keys_for_activity(fealiyyet_sahesi)
     selected = {k for k in (selected_bend_keys or [])}
-    if all_keys and all_keys.issubset(selected):
+    if area_keys and area_keys.issubset(selected):
         return "umumi_lisenziya"
     return "xususi_lisenziya"
 

@@ -4,7 +4,7 @@ from django.utils import timezone
 
 from licenses.field_schema import (
     APPROVAL_LISENZIYA_TYPES, DOC_TYPES, LISENZIYA_DOC_TYPES, LISENZIYA_KATEQORIYA_LABELS, STATUS_CHOICES,
-    SUBMISSION_MODES, compute_lisenziya_kateqoriya, config_doc_type,
+    SUBMISSION_MODES, bend_keys_for_activity, compute_lisenziya_kateqoriya, config_doc_type,
 )
 
 
@@ -151,10 +151,15 @@ class PermitDocument(models.Model):
         # "xususi_lisenziya"/"umumi_lisenziya"-dan hər hansı birini (fərq etməz)
         # göndərir - əsl dəyəri həmişə burada, backend-də təyin olunur.
         if self.doc_type in LISENZIYA_DOC_TYPES:
-            selected_bends = (self.form_data or {}).get("istinad_maddesi_bendleri") or []
-            self.doc_type = compute_lisenziya_kateqoriya(selected_bends)
+            fd = self.form_data or {}
+            area = fd.get("fealiyyet_sahesi")
+            # Yalnız seçilmiş fəaliyyət sahəsinin bəndləri qəbul olunur (digərləri atılır).
+            allowed = bend_keys_for_activity(area)
+            selected_bends = [k for k in (fd.get("istinad_maddesi_bendleri") or []) if k in allowed]
+            self.doc_type = compute_lisenziya_kateqoriya(selected_bends, area)
             self.form_data = {
-                **(self.form_data or {}),
+                **fd,
+                "istinad_maddesi_bendleri": selected_bends,
                 "kateqoriya": LISENZIYA_KATEQORIYA_LABELS[self.doc_type],
             }
 
