@@ -95,12 +95,12 @@ class SignerSelectionTests(TestCase):
         from authentication.models import User
         from rest_framework.test import APIClient
         self.admin = User.objects.create_user(username="adm", email="a1@x.az", password="x", is_staff=True, is_superuser=True)
-        self.lead = User.objects.create_user(username="lead", email="a2@x.az", password="x", first_name="Hidayət", last_name="Əzimov", rehber_kadr=True)
+        self.lead = User.objects.create_user(username="lead", email="a2@x.az", password="x", first_name="Hidayət", last_name="Əzimov", can_sign=True)
         self.other = User.objects.create_user(username="oth", email="a3@x.az", password="x")
         self.client = APIClient()
         self.client.force_authenticate(self.admin)
 
-    def test_candidates_endpoint_only_leadership(self):
+    def test_candidates_endpoint_only_can_sign(self):
         r = self.client.get("/api/licenses/signer-candidates/")
         self.assertEqual(r.status_code, 200)
         ids = [x["id"] for x in r.json()]
@@ -156,3 +156,83 @@ class BendCategoryTests(TestCase):
         d.save()
         self.assertEqual(d.doc_type, "umumi_lisenziya")
         self.assertNotIn("bend_texnika_1", d.form_data["istinad_maddesi_bendleri"])
+
+
+class ThreeStageFlowTests(TestCase):
+    """Yoxlama (operator) -> Təsdiq (təsdiq hüququ) -> İmzalama (imza hüququ) -> aktiv."""
+
+    def setUp(self):
+        from authentication.models import User
+        from organizations.models import Organization
+        from rest_framework.test import APIClient
+        from workflow.models import ApproverPermission, MsnOperator
+        self.APIClient = APIClient
+        self.org = Organization.objects.create(full_name="Org", voen="1000000077")
+        self.root = User.objects.create_user("root", "r@x.az", "x", is_staff=True, is_superuser=True)
+        self.op1 = User.objects.create_user("op1", "o1@x.az", "x")
+        self.op2 = User.objects.create_user("op2", "o2@x.az", "x")
+        MsnOperator.objects.create(user=self.op1)
+        MsnOperator.objects.create(user=self.op2)
+        self.approver = User.objects.create_user("apr", "ap@x.az", "x")
+        ApproverPermission.objects.create(user=self.approver, doc_type="xususi_lisenziya", can_approve=True)
+        self.signer = User.objects.create_user("sig", "s@x.az", "x", can_sign=True)
+        self.nobody = User.objects.create_user("nob", "n@x.az", "x")
+
+    def _doc(self, creator, status="yoxlamada", stage=1):
+        from licenses.models import PermitDocument
+        return PermitDocument.objects.create(doc_type="xususi_lisenziya", organization=self.org, status=status,
+                                             approval_stage=stage, created_by=creator, applicant_name="X")
+
+    def _client(self, user):
+        c = self.APIClient()
+        c.force_authenticate(user)
+        return c
+
+    def test_full_flow(self):
+        doc = self._doc(self.op1)
+        r = self._client(self.op1).post(f"/api/licenses/permit-documents/{doc.id}/operator-review/",
+                                        {"decision": "ugurlu"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        doc.refresh_from_db()
+        self.assertEqual((doc.status, doc.approval_stage), ("gozleyir", 2))
+        # Təsdiq: yalnız təsdiq hüququ olan
+        self.assertIn(self._client(self.nobody).post(f"/api/licenses/permit-documents/{doc.id}/approve/").status_code, (403, 404))
+        self.assertEqual(self._client(self.signer).post(f"/api/licenses/permit-documents/{doc.id}/approve/").status_code, 403)
+        self.assertEqual(self._client(self.approver).post(f"/api/licenses/permit-documents/{doc.id}/approve/").status_code, 200)
+        doc.refresh_from_db()
+        self.assertEqual(doc.approval_stage, 3)
+        # İmzalama: yalnız imza hüququ olan
+        self.assertEqual(self._client(self.approver).post(f"/api/licenses/permit-documents/{doc.id}/approve/").status_code, 403)
+        self.assertEqual(self._client(self.signer).post(f"/api/licenses/permit-documents/{doc.id}/approve/").status_code, 200)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "aktiv")
+        self.assertTrue(hasattr(doc, "certificate"))
+
+    def test_operator_sees_only_own_documents(self):
+        d1, d2 = self._doc(self.op1), self._doc(self.op2)
+        from workflow.operators import pending_for_operator
+        self.assertEqual(set(pending_for_operator(self.op1).values_list("id", flat=True)), {d1.id})
+        self.assertEqual(set(pending_for_operator(self.op2).values_list("id", flat=True)), {d2.id})
+        r = self._client(self.op2).post(f"/api/licenses/permit-documents/{d1.id}/operator-review/",
+                                        {"decision": "ugurlu"}, format="json")
+        self.assertEqual(r.status_code, 404)
+
+    def test_reject_and_work_status(self):
+        from workflow.operators import work_status
+        doc = self._doc(self.op1)
+        self.assertEqual(work_status(doc), "icra_olunur")
+        r = self._client(self.op1).post(f"/api/licenses/permit-documents/{doc.id}/operator-review/",
+                                        {"decision": "imtina", "comment": "sehv"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        doc.refresh_from_db()
+        self.assertEqual((doc.status, work_status(doc)), ("legv", "imtina"))
+        rows = self._client(self.root).get("/api/workflow/operators/").json()["results"]
+        row = [x for x in rows if x["user_id"] == self.op1.id][0]
+        self.assertEqual(row["works_rejected"], 1)
+
+    def test_on_leave_signer_cannot_be_selected(self):
+        from licenses.serializers import PermitDocumentCreateSerializer
+        self.signer.on_leave = True
+        self.signer.save()
+        with self.assertRaises(Exception):
+            PermitDocumentCreateSerializer().validate_signer(self.signer)

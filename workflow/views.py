@@ -924,6 +924,14 @@ def _signer_candidates():
     return signer_candidates()
 
 
+def _approver_users(doc_type):
+    from licenses.signers import serialize_signer
+    ids = ApproverPermission.objects.filter(doc_type=doc_type, can_approve=True).values_list("user_id", flat=True)
+    qs = User.objects.filter(id__in=ids, is_active=True).select_related("department", "position") \
+        .order_by("first_name", "last_name")
+    return [serialize_signer(u) for u in qs]
+
+
 def _eligible_msn_users(doc_type):
     approver_ids = (
         ApproverPermission.objects
@@ -1257,6 +1265,9 @@ class WorkflowConfigView(APIView):
                 ),
 
                 "signer_candidates": signer_candidates,
+
+                # Təsdiq mərhələsi: bu sənəd növü üzrə təsdiq hüququ olan istifadəçilər
+                "approver_users": _approver_users(key),
             })
 
         return Response(rows)
@@ -1416,7 +1427,7 @@ class WorkflowConfigView(APIView):
             signer_ok_ids.add(existing.signer_user_id)
         if signer_user_id is not None and signer_user_id not in signer_ok_ids:
             return Response(
-                {"detail": "İmzalayan şəxs yalnız rəhbərlikdən (nazir, nazir müavinləri) ola bilər."},
+                {"detail": "İmzalayan şəxs yalnız imza hüququ olan MSN istifadəçisi ola bilər."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

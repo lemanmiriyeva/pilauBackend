@@ -21,6 +21,7 @@ urlpatterns = [
     path("operators/", operator_views.OperatorListCreateView.as_view(), name="operators"),
     path("operators/settings/", operator_views.OperatorSettingsView.as_view(), name="operators_settings"),
     path("operators/<int:pk>/", operator_views.OperatorDetailView.as_view(), name="operator_detail"),
+    path("operators/<int:pk>/works/", operator_views.OperatorWorksView.as_view(), name="operator_works"),
     path("operator-queue/", operator_views.OperatorQueueView.as_view(), name="operator_queue"),
     path("operators/candidates/", operator_views.OperatorCandidatesView.as_view(), name="operators_candidates"),
     path("operators/activity/", operator_views.OperatorActivityView.as_view(), name="operators_activity"),

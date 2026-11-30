@@ -487,7 +487,7 @@ class CreateUserView(APIView):
                 return Response({"detail": "Təşkilatınız yoxdur."}, status=403)
             payload = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
             payload["organization"] = request.user.organization_id
-            for k in ("is_org_admin", "rehber_kadr", "approver_doc_types"):
+            for k in ("is_org_admin", "rehber_kadr", "can_sign", "approver_doc_types"):
                 payload.pop(k, None)
 
         serializer = CreateUserSerializer(data=payload)
@@ -613,6 +613,7 @@ class UserAdminDetailView(generics.RetrieveUpdateAPIView):
             serializer.validated_data.pop("organization", None)
             serializer.validated_data.pop("is_org_admin", None)
             serializer.validated_data.pop("rehber_kadr", None)
+            serializer.validated_data.pop("can_sign", None)
 
         approver_doc_types = serializer.validated_data.pop(
             "approver_doc_types",

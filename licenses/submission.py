@@ -29,8 +29,8 @@ def submit_if_complete(document) -> bool:
 
     Növbəti addım:
       - kateqoriyada mərhələli təsdiq söndürülübsə -> birbaşa 'aktiv' + sertifikat;
-      - əks halda                                  -> 'gozleyir', 1-ci mərhələ (qurum təsdiqi).
-    Operator yoxlaması burada DEYİL - qurum təsdiqindən SONRA gəlir (bax PermitDocument.approve_stage).
+      - əks halda                                  -> 'yoxlamada', 1-ci mərhələ (operator yoxlaması).
+    Sonra: Təsdiq (təsdiq hüququ olanlar) -> İmzalama (imza hüququ olanlar), bax PermitDocument.approve_stage.
     """
     if document.status != "qaralama":
         return False
@@ -42,7 +42,8 @@ def submit_if_complete(document) -> bool:
     if missing_required_files(document):
         return False
 
-    from workflow.notify import notify_certificate_ready, notify_stage1_reviewers
+    from workflow.notify import notify_certificate_ready
+    from workflow.operators import notify_operators
 
     document.submitted_at = timezone.now()
     document.approval_stage = 1
@@ -55,9 +56,11 @@ def submit_if_complete(document) -> bool:
         )
         notify_certificate_ready(document, certificate)
     else:
-        document.status = "gozleyir"
+        # 1-ci mərhələ: Yoxlama - operator yoxlayır (ad seçilmir). Sənədi yaradan operatordursa yalnız
+        # ona, deyilsə bütün operatorlara düşür.
+        document.status = "yoxlamada"
         document.save()
-        notify_stage1_reviewers(document)
+        notify_operators(document)
     return True
 
 def _activate_as_verified(document) -> bool:
@@ -65,9 +68,9 @@ def _activate_as_verified(document) -> bool:
     who = document.created_by
     note = "Köhnə lisenziya - sistemə yerləşdirmə rejimi (avtomatik yoxlanılmış)."
     document.submitted_at = now
-    document.approval_stage = 2
-    document.stage1_approved_by, document.stage1_approved_at, document.stage1_comment = who, now, note
+    document.approval_stage = 3
     document.stage2_approved_by, document.stage2_approved_at, document.stage2_comment = who, now, note
+    document.stage3_approved_by, document.stage3_approved_at, document.stage3_comment = who, now, note
     document.operator_decision = "ugurlu"
     document.operator_reviewed_by, document.operator_reviewed_at, document.operator_comment = who, now, note
     document.status = "aktiv"

@@ -44,6 +44,9 @@ class PermitDocumentDetailSerializer(serializers.ModelSerializer):
     stage1_approved_by_name = serializers.CharField(
         source="stage1_approved_by.get_full_name", read_only=True, default=""
     )
+    stage3_approved_by_name = serializers.CharField(
+        source="stage3_approved_by.get_full_name", read_only=True, default=""
+    )
     stage2_approved_by_name = serializers.CharField(
         source="stage2_approved_by.get_full_name", read_only=True, default=""
     )
@@ -73,6 +76,7 @@ class PermitDocumentDetailSerializer(serializers.ModelSerializer):
             "approval_stage",
             "stage1_approved_by_name", "stage1_approved_at", "stage1_comment",
             "stage2_approved_by_name", "stage2_approved_at", "stage2_comment",
+            "stage3_approved_by_name", "stage3_approved_at", "stage3_comment",
             "rejected_by_name", "rejected_at", "rejection_reason",
             "certificate_id",            "missing_files", "submitted_at",
             "operator_decision", "operator_reviewed_by_name", "operator_reviewed_at", "operator_comment",
@@ -116,8 +120,12 @@ class PermitDocumentCreateSerializer(serializers.ModelSerializer):
 
     def validate_signer(self, value):
         from licenses.signers import signer_candidates_qs
-        if value is not None and not signer_candidates_qs().filter(pk=value.pk).exists():
-            raise serializers.ValidationError("İmzalayan şəxs yalnız rəhbərlikdən (nazir, nazir müavinləri) ola bilər.")
+        if value is None:
+            return value
+        if not signer_candidates_qs().filter(pk=value.pk).exists():
+            raise serializers.ValidationError("İmzalayan şəxs yalnız imza hüququ olan MSN işçilərindən ola bilər.")
+        if value.is_on_leave:
+            raise serializers.ValidationError("Seçilmiş imzalayan şəxs hazırda məzuniyyətdədir.")
         return value
 
     def validate(self, attrs):

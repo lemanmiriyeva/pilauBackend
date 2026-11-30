@@ -1,6 +1,5 @@
 """
-Sənəd yaradılanda 1-ci mərhələ icraçılarına (qurum admini ya da təyin edilmiş MSN işçisi)
-bildiriş + e-poçt göndərmək üçün köməkçi.
+Sənəd mərhələləri (Yoxlama -> Təsdiq -> İmzalama) dəyişəndə icraçılara bildiriş + e-poçt göndərmək üçün köməkçi.
 
 E-poçt HTTP cavabını gecikdirməsin deyə ayrıca thread-də (fire-and-forget) göndərilir -
 sistemdə hələ Celery/RQ kimi tapşırıq növbəsi olmadığı üçün ən sadə etibarlı yanaşma budur.
@@ -32,71 +31,65 @@ def _send_email_async(to_email: str, subject: str, body: str) -> None:
     threading.Thread(target=send_mail_to, args=(to_email, subject, body), daemon=True).start()
 
 
-def _stage1_recipients(document):
-    from authentication.models import User
-    from workflow.models import OrgReviewerPermission
-
-    config = DocumentWorkflowConfig.objects.filter(doc_type=config_doc_type(document.doc_type)).first()
-    stage1_mode = config.stage1_mode if config else "qurum"
-
-    if stage1_mode == "msn" and config and config.stage1_user_id and config.stage1_user.is_active:
-        return [config.stage1_user]
-
-    if not document.organization_id:
-        return []
-
-    # 'qurum' rejimi: təşkilatın həm admini, HƏM DƏ bu sənəd növü üzrə 'Qurum yoxlaması
-    # icazəsi' (OrgReviewerPermission) verilmiş bütün işçiləri bildirişi alır - tək bir nəfər
-    # (yalnız admin) yox, hamısı, ki, kimsə tətildə/məşğul olsa belə yoxlama gecikməsin.
-    org_admin_ids = User.objects.filter(
-        organization_id=document.organization_id, is_org_admin=True, is_active=True,
-    ).values_list("id", flat=True)
-    reviewer_ids = OrgReviewerPermission.objects.filter(
-        organization_id=document.organization_id, doc_type=document.doc_type, can_review=True,
-    ).values_list("user_id", flat=True)
-
-    recipient_ids = set(org_admin_ids) | set(reviewer_ids)
-    return list(User.objects.filter(id__in=recipient_ids, is_active=True))
+def _doc_link(document) -> str:
+    return f"{DOC_TYPE_LIST_ROUTE.get(document.doc_type, '/modullar/lisenziya-senedler')}/{document.id}"
 
 
-def notify_stage1_reviewers(document) -> None:
-    """Sənəd yaradıldıqdan dərhal sonra çağırılır (bax licenses.views.PermitDocumentViewSet.create).
-    Konfiqurasiya yoxdursa əvvəlki davranışa uyğun defolt olaraq 'qurum' rejimi tətbiq olunur."""
-    recipients = _stage1_recipients(document)
-    if not recipients:
+def _on_duty(users):
+    """Məzuniyyətdə olanlara bildiriş göndərilmir."""
+    return [u for u in users if u.is_active and not u.is_on_leave]
+
+
+def _send(users, title, body, link):
+    users = _on_duty(users)
+    if not users:
         return
+    Notification.objects.bulk_create([Notification(recipient=u, title=title, body=body, link=link) for u in users])
+    for u in users:
+        _send_email_async(u.email, title, body)
 
-    title = f"Yeni sənəd yoxlanışa göndərildi — {document.number}"
-    body = (
-        f"{document.get_doc_type_display()} kateqoriyasında yeni sənəd ({document.number}) "
-        f"1-ci mərhələ yoxlamasını gözləyir."
-    )
-    link = f"{DOC_TYPE_LIST_ROUTE.get(document.doc_type, '/modullar/lisenziya-senedler')}/{document.id}"
 
-    Notification.objects.bulk_create([
-        Notification(recipient=user, title=title, body=body, link=link) for user in recipients
-    ])
-    for user in recipients:
-        _send_email_async(user.email, title, body)
+def approver_users(document):
+    """2-ci mərhələ (Təsdiq): bu kateqoriya üzrə təsdiq hüququ (ApproverPermission) olan istifadəçilər."""
+    from authentication.models import User
+    from workflow.models import ApproverPermission
+
+    ids = ApproverPermission.objects.filter(
+        doc_type=config_doc_type(document.doc_type), can_approve=True,
+    ).values_list("user_id", flat=True)
+    return list(User.objects.filter(id__in=ids, is_active=True))
+
+
+def signer_users(document):
+    """3-cü mərhələ (İmzalama): sənəddə imzalayan seçilibsə (və məzuniyyətdə deyilsə) - yalnız o,
+    əks halda imza hüququ (can_sign) olan bütün istifadəçilər."""
+    from authentication.models import User
+
+    if document.signer_id and document.signer.is_active and not document.signer.is_on_leave:
+        return [document.signer]
+    return list(User.objects.filter(can_sign=True, is_active=True))
 
 
 def notify_stage2_reviewer(document) -> None:
-    """1-ci mərhələ təsdiqləndikdən dərhal sonra çağırılır (bax
-    licenses.views.PermitDocumentViewSet.approve) - sənəd 2-ci mərhələyə keçəndə 2-ci mərhələ
-    icraçısına (həmişə MSN, bax DocumentWorkflowConfig.stage2_user) bildiriş göndərir."""
-    config = DocumentWorkflowConfig.objects.filter(doc_type=config_doc_type(document.doc_type)).first()
-    if not config or not config.stage2_user_id or not config.stage2_user.is_active:
-        return
-
-    title = f"Sənəd 2-ci mərhələ təsdiqini gözləyir — {document.number}"
-    body = (
+    """Operator yoxlamasından sonra sənəd Təsdiq mərhələsinə keçir - təsdiq hüququ olanlara bildiriş."""
+    _send(
+        approver_users(document),
+        f"Sənəd təsdiqinizi gözləyir — {document.number}",
         f"{document.get_doc_type_display()} kateqoriyasında {document.number} nömrəli sənəd "
-        f"1-ci mərhələni keçdi və son təsdiqinizi gözləyir."
+        f"operator yoxlamasını keçdi və təsdiqinizi gözləyir.",
+        _doc_link(document),
     )
-    link = f"{DOC_TYPE_LIST_ROUTE.get(document.doc_type, '/modullar/lisenziya-senedler')}/{document.id}"
 
-    Notification.objects.create(recipient=config.stage2_user, title=title, body=body, link=link)
-    _send_email_async(config.stage2_user.email, title, body)
+
+def notify_stage3_signers(document) -> None:
+    """Sənəd İmzalama mərhələsinə keçir - imza hüququ olan şəxs(lər)ə bildiriş."""
+    _send(
+        signer_users(document),
+        f"Sənəd imzanızı gözləyir — {document.number}",
+        f"{document.get_doc_type_display()} kateqoriyasında {document.number} nömrəli sənəd "
+        f"təsdiqləndi və imzanızı gözləyir.",
+        _doc_link(document),
+    )
 
 
 def notify_certificate_ready(document, certificate) -> None:

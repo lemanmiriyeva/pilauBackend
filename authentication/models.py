@@ -60,6 +60,15 @@ class User(AbstractUser):
     # sadəcə fərqli bir yolla - bax organizations/permissions.py -> can_view_all_organizations).
     rehber_kadr = models.BooleanField("Rəhbər kadr (bütün təşkilatları görə bilər)", default=False)
 
+    # İmza hüququ: yalnız MSN işçilərinə verilir (rəhbərlik). Sənədin 3-cü mərhələsini (İmzalama) bu
+    # istifadəçilər icra edir; Lisenziya yarat formasında "İmzalayan şəxs" də bunlardan seçilir.
+    can_sign = models.BooleanField("İmza hüququ (yalnız MSN işçiləri)", default=False)
+
+    # Məzuniyyət: işçi məzuniyyətdə olduqda qeyd olunur. leave_until boşdursa, məzuniyyət əl ilə
+    # söndürülənə qədər davam edir. Məzuniyyətdəki işçi imzalayan kimi seçilə bilmir və bildiriş almır.
+    on_leave = models.BooleanField("Məzuniyyətdədir", default=False)
+    leave_until = models.DateField("Məzuniyyətin bitmə tarixi", null=True, blank=True)
+
     # --- İlk giriş - admin tərəfindən yaradılan hər istifadəçi ilk dəfə daxil olduqda
     # şifrəni özü təyin etməlidir (kodsuz, birbaşa) ---
     must_change_password = models.BooleanField("Şifrəni dəyişməlidir (ilk giriş)", default=False)
@@ -82,6 +91,13 @@ class User(AbstractUser):
 
     def __str__(self):
         return f"{self.first_name} {self.last_name} ({self.username})".strip()
+
+    @property
+    def is_on_leave(self) -> bool:
+        from django.utils import timezone
+        if not self.on_leave:
+            return False
+        return self.leave_until is None or timezone.localdate() <= self.leave_until
 
     # ---- TOTP helpers ----
     def set_totp_secret(self, secret: str) -> None:

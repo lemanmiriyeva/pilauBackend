@@ -1,22 +1,17 @@
-"""MSN operatorları: yoxlama (uğurlu / imtina), iş bölgüsü (dövr limiti) və statistika.
+"""MSN operatorları: yoxlama (uğurlu / imtina) və iş statusu.
 
 Rollar:
-  - Baş admin      -> is_superuser. Hər şeyi görür və edir (operator yaradır, limit seçir, operatoru
-                      söndürür/açır, özü də sənəd yoxlaya bilər - limitə tabe deyil).
+  - Baş admin      -> is_superuser. Hər şeyi görür və edir (operator yaradır, operatoru söndürür/açır,
+                      özü də sənəd yoxlaya bilər).
   - Adi admin      -> is_staff (superuser olmayan). Operatorlar səhifəsini YALNIZ görür.
-  - Operator       -> MsnOperator qeydi. Yalnız 'yoxlamada' olan sənədləri yoxlayır.
+  - Operator       -> MsnOperator qeydi. Yoxlama (1-ci mərhələ) operatorun işidir.
 
-Axın: sənəd yaranır -> qurum təsdiqi (1-ci mərhələ) -> OPERATOR YOXLAMASI -> avtomatik olaraq təsdiq
-hüququ olan şəxsə (2-ci mərhələ) düşür. İmtina olunsa sənəd 'Ləğv edilib' olur.
+Axın (3 mərhələ): sənəd yaranır -> 1. YOXLAMA (operator; ad seçilmir) -> 2. TƏSDİQ (təsdiq hüququ olan
+istifadəçilər) -> 3. İMZALAMA (imza hüququ olan MSN işçiləri) -> aktiv. İmtina olunsa sənəd 'Ləğv edilib' olur.
 
-İş bölgüsü (bərabər yük):
-  Baş admin 'max_per_round' (dövr limiti) seçir. Hər operator bir dövrdə ən çoxu bu qədər sənəd yoxlaya
-  bilər. Limitə çatan operator DISABLE olur (yalnız Baş admin əl ilə aça bilər). Bütün (əl ilə
-  söndürülməmiş) operatorlar limitə çatanda yeni dövr başlayır: sayğaclar sıfırlanır, limitə görə
-  söndürülənlər avtomatik yenidən aktiv olur. Beləcə biri 10 sənəd yoxlayarkən digəri 1 yoxlamamış
-  qalmır - fərq dövr limitindən çox ola bilməz.
-  Baş admin operatoru əl ilə AÇANDA o, limitdən azad olur (manual_override) və Baş admin özü
-  söndürənə qədər açıq qalır.
+İş bölgüsü YOXDUR: sistem sənədləri operatorlar arasında bölüşdürmür. Sənədi hansı operator yaradıbsa,
+yoxlama növbəsində yalnız ona görünür (yaradan operator deyilsə - bütün operatorlara). Hər operatorun
+işi statusla izlənir: 'icra olunur' (yoxlama gözləyir), 'icra olunub' (uğurlu), 'imtina olunub'.
 """
 from django.db import transaction
 from django.db.models import Count, F, Q
@@ -24,11 +19,14 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from authentication.constants import DEFAULT_INITIAL_PASSWORD
+from licenses.field_schema import config_doc_type
 from authentication.models import User
 from organizations.models import Organization
 from organizations.permissions import is_full_admin, is_msn_admin
 from workflow.models import MsnOperator, Notification, OperatorSettings
-from workflow.notify import DOC_TYPE_LIST_ROUTE, _send_email_async, notify_stage2_reviewer
+from workflow.notify import (
+    DOC_TYPE_LIST_ROUTE, _send_email_async, notify_stage2_reviewer, notify_stage3_signers,
+)
 
 
 # ----------------------------------------------------------------------------
@@ -62,49 +60,24 @@ def can_view_operator_queue(user) -> bool:
 # Dövr (round) məntiqi
 # ----------------------------------------------------------------------------
 def _disabled_message(operator) -> str:
-    if operator.disabled_reason == MsnOperator.DISABLED_MANUAL:
-        return "Siz Baş admin tərəfindən söndürülmüsünüz. Yoxlama aparmaq üçün Baş admin sizi aktiv etməlidir."
-    return (
-        "Bu dövr üçün yoxlama limitinizə çatmısınız. Digər operatorlar da limitə çatanda "
-        "avtomatik yenidən aktiv olacaqsınız (və ya Baş admin sizi aça bilər)."
-    )
+    return "Siz Baş admin tərəfindən söndürülmüsünüz. Yoxlama aparmaq üçün Baş admin sizi aktiv etməlidir."
 
 
 def _maybe_start_new_round(cfg=None) -> bool:
-    """Bütün (əl ilə söndürülməmiş) operatorlar limitə çatıbsa - yeni dövr."""
-    cfg = cfg or OperatorSettings.get()
-    pool = (
-        MsnOperator.objects.filter(is_active=True, manual_override=False)
-        .exclude(disabled_reason=MsnOperator.DISABLED_MANUAL)
-    )
-    if not pool.exists() or pool.filter(round_count__lt=cfg.max_per_round).exists():
-        return False
-    # Əvvəl 'pool'u id-lərlə sabitləyirik (update-dən sonra filtr dəyişməsin)
-    ids = list(pool.values_list("id", flat=True))
-    MsnOperator.objects.filter(is_active=True).update(round_count=0)
-    MsnOperator.objects.filter(id__in=ids).update(is_enabled=True, disabled_reason="")
-    OperatorSettings.objects.filter(pk=cfg.pk).update(round_number=F("round_number") + 1)
-    return True
+    """Köhnə dövr/limit məntiqi söndürülüb - operatorlar arasında bölgü yoxdur."""
+    return False
 
 
 def _register_review(operator) -> None:
-    cfg = OperatorSettings.get()
     operator.round_count += 1
-    # Baş admin əl ilə açıbsa - limit tətbiq olunmur, yalnız Baş admin söndürəndə söndürülür.
-    if operator.round_count >= cfg.max_per_round and not operator.manual_override:
-        operator.is_enabled = False
-        operator.disabled_reason = MsnOperator.DISABLED_LIMIT
-    operator.save(update_fields=["round_count", "is_enabled", "disabled_reason"])
-    _maybe_start_new_round(cfg)
+    operator.save(update_fields=["round_count"])
 
 
 def recompute_limits() -> None:
-    """Limit dəyişəndə çağırılır: yeni limitə çatmış aktiv operatorlar söndürülür, lazımsa yeni dövr."""
-    cfg = OperatorSettings.get()
-    MsnOperator.objects.filter(
-        is_active=True, is_enabled=True, manual_override=False, round_count__gte=cfg.max_per_round,
-    ).update(is_enabled=False, disabled_reason=MsnOperator.DISABLED_LIMIT)
-    _maybe_start_new_round(cfg)
+    """Limit artıq yoxdur: əvvəl limitə görə söndürülmüş operatorlar yenidən açılır."""
+    MsnOperator.objects.filter(is_active=True, disabled_reason=MsnOperator.DISABLED_LIMIT).update(
+        is_enabled=True, disabled_reason="",
+    )
 
 
 def set_operator_enabled(operator, enabled: bool) -> None:
@@ -131,9 +104,57 @@ def _doc_link(document) -> str:
     return f"{DOC_TYPE_LIST_ROUTE.get(document.doc_type, '/modullar/lisenziya-senedler')}/{document.id}"
 
 
+def creator_is_operator(document) -> bool:
+    return bool(document.created_by_id) and MsnOperator.objects.filter(
+        user_id=document.created_by_id, is_active=True,
+    ).exists()
+
+
+def can_review_document(user, document) -> bool:
+    """Baş admin hər sənədi; operator - yalnız ÖZ yaratdığını (yaradan operator deyilsə - hər hansı sənədi)."""
+    if is_main_admin(user):
+        return True
+    if not is_operator(user):
+        return False
+    return document.created_by_id == user.id or not creator_is_operator(document)
+
+
+def pending_for_operator(user):
+    """Operatorun yoxlama növbəsi (queryset). Baş admin/adi admin - hamısı."""
+    from licenses.models import PermitDocument
+
+    qs = PermitDocument.objects.filter(status="yoxlamada")
+    if is_full_admin(user) or is_main_admin(user):
+        return qs
+    other_operator_ids = MsnOperator.objects.filter(is_active=True).exclude(user=user).values_list("user_id", flat=True)
+    return qs.filter(Q(created_by=user) | ~Q(created_by__in=list(other_operator_ids)))
+
+
+WORK_STATUS_LABELS = {
+    "icra_olunur": "İcra olunur",
+    "icra_olunub": "İcra olunub",
+    "imtina": "İmtina olunub",
+}
+
+
+def work_status(document) -> str:
+    """Operator işinin statusu: icra olunur / icra olunub / imtina olunub (yoxlama başlamayıbsa - '')."""
+    if document.operator_decision == "imtina":
+        return "imtina"
+    if document.operator_decision == "ugurlu":
+        return "icra_olunub"
+    if document.status == "yoxlamada":
+        return "icra_olunur"
+    return ""
+
+
 def notify_operators(document) -> None:
-    """Sənəd operator yoxlamasına düşəndə bütün aktiv operatorlara bildiriş."""
-    operators = list(User.objects.filter(msn_operator__is_active=True, is_active=True))
+    """Sənəd yoxlamaya düşəndə: yaradan operatordursa YALNIZ ona, əks halda bütün aktiv operatorlara bildiriş."""
+    if creator_is_operator(document):
+        operators = [document.created_by]
+    else:
+        operators = list(User.objects.filter(msn_operator__is_active=True, is_active=True))
+    operators = [u for u in operators if not u.is_on_leave]
     if not operators:
         return
     title = f"Yoxlama gözləyən yeni sənəd — {document.number}"
@@ -178,6 +199,8 @@ def review_document(document_id, user, decision: str, comment: str = ""):
         if not operator.is_enabled:
             # QEYD: 403 yox 400 - frontend 403-də istifadəçini ana səhifəyə atır.
             raise ValidationError({"detail": _disabled_message(operator)})
+        if not can_review_document(user, document):
+            raise ValidationError({"detail": "Bu sənəd başqa operatorun işidir."})
 
     now = timezone.now()
     document.operator_decision = decision
@@ -185,10 +208,15 @@ def review_document(document_id, user, decision: str, comment: str = ""):
     document.operator_reviewed_at = now
     document.operator_comment = comment
 
+    next_stage = None
     if decision == "ugurlu":
-        # Qurum təsdiqi artıq verilib; indi sənəd avtomatik təsdiq hüququ olan şəxsə (2-ci mərhələ) düşür.
+        # Növbəti mərhələ: Təsdiq (təsdiq mərhələsi söndürülübsə - birbaşa İmzalama).
+        from workflow.models import DocumentWorkflowConfig
+        config = DocumentWorkflowConfig.objects.filter(doc_type=config_doc_type(document.doc_type)).first()
+        approval_enabled = config.stage2_enabled if config else True
+        next_stage = 2 if approval_enabled else 3
         document.status = "gozleyir"
-        document.approval_stage = 2
+        document.approval_stage = next_stage
     else:
         document.status = "legv"
         document.rejected_by = user
@@ -199,8 +227,10 @@ def review_document(document_id, user, decision: str, comment: str = ""):
     if operator is not None:
         _register_review(operator)
 
-    if decision == "ugurlu":
+    if next_stage == 2:
         notify_stage2_reviewer(document)
+    elif next_stage == 3:
+        notify_stage3_signers(document)
     else:
         _notify_creator_rejected(document, comment)
     return document
@@ -276,6 +306,9 @@ def _annotated_operators(day):
                 f"{reviewed}__operator_reviewed_at__date": day, f"{reviewed}__operator_decision": "imtina",
             }), distinct=True),
             total_reviewed=Count(reviewed, distinct=True),
+            works_running=Count(docs_created, filter=Q(**{f"{docs_created}__status": "yoxlamada"}), distinct=True),
+            works_done=Count(docs_created, filter=Q(**{f"{docs_created}__operator_decision": "ugurlu"}), distinct=True),
+            works_rejected=Count(docs_created, filter=Q(**{f"{docs_created}__operator_decision": "imtina"}), distinct=True),
         )
         .order_by("user__first_name", "user__last_name", "user__username")
     )
@@ -300,6 +333,9 @@ def _operator_row(op, cfg) -> dict:
         "approved_today": getattr(op, "approved_count", 0),
         "rejected_today": getattr(op, "rejected_count", 0),
         "reviewed_total": getattr(op, "total_reviewed", 0),
+        "works_running": getattr(op, "works_running", 0),
+        "works_done": getattr(op, "works_done", 0),
+        "works_rejected": getattr(op, "works_rejected", 0),
         "created_at": op.created_at,
     }
 
@@ -327,7 +363,7 @@ def _pending_count() -> int:
 
 
 def my_operator_status(user) -> dict:
-    """Operator yoxlama səhifəsinin yuxarısındakı 'mənim limitim' paneli."""
+    """Operator yoxlama səhifəsinin yuxarısındakı panel (limit yoxdur)."""
     cfg = OperatorSettings.get()
     today = timezone.localdate()
     if is_main_admin(user):
@@ -344,7 +380,7 @@ def my_operator_status(user) -> dict:
     return {
         "role": "operator",
         "can_decide": op.is_enabled,
-        "limited": True,
+        "limited": False,
         "is_enabled": op.is_enabled,
         "disabled_reason": op.disabled_reason,
         "disabled_message": "" if op.is_enabled else _disabled_message(op),
@@ -354,3 +390,23 @@ def my_operator_status(user) -> dict:
         "round_number": cfg.round_number,
         "reviewed_today": reviewed_today,
     }
+
+
+def operator_works(op_user, status: str = "") -> list:
+    """Operatorun yaratdığı sənədlər (iş) və statusu: icra_olunur / icra_olunub / imtina."""
+    from licenses.models import PermitDocument
+    qs = PermitDocument.objects.filter(created_by=op_user).select_related("organization").order_by("-created_at")
+    out = []
+    for d in qs:
+        st = work_status(d)
+        if status and st != status:
+            continue
+        out.append({
+            "id": d.id, "number": d.number, "title": d.title,
+            "doc_type": d.doc_type, "doc_type_display": d.get_doc_type_display(),
+            "organization": d.organization.name if d.organization_id else "",
+            "created_at": d.created_at, "status": d.status,
+            "work_status": st, "work_status_label": WORK_STATUS_LABELS.get(st, d.get_status_display()),
+            "comment": d.operator_comment,
+        })
+    return out

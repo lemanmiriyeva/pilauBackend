@@ -11,7 +11,8 @@ from workflow.models import MsnOperator, OperatorSettings
 from workflow.operators import (
     _annotated_operators, _operator_row, assign_operator, build_operators_payload, can_edit_operators,
     can_view_operator_queue, can_view_operators_page, create_operator, msn_operator_candidates,
-    my_operator_status, recompute_limits, set_operator_enabled,
+    my_operator_status, operator_works, pending_for_operator, recompute_limits, set_operator_enabled,
+    work_status,
 )
 
 
@@ -219,7 +220,7 @@ class OperatorQueueView(APIView):
         if not can_view_operator_queue(request.user):
             raise PermissionDenied("Operator yoxlaması səhifəsinə icazəniz yoxdur.")
         docs = (
-            PermitDocument.objects.filter(status="yoxlamada")
+            pending_for_operator(request.user)
             .select_related("organization").order_by("submitted_at", "created_at")[:300]
         )
         return Response({
@@ -239,3 +240,18 @@ class OperatorQueueView(APIView):
                 for d in docs
             ],
         })
+
+
+class OperatorWorksView(APIView):
+    """GET /api/workflow/operators/<id>/works/?status=icra_olunur|icra_olunub|imtina
+    Operatorun yaratdığı sənədlər (iş) və statusu. Baş admin/adi admin hər operatoru, operator yalnız özünü görür."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, pk):
+        op = MsnOperator.objects.filter(pk=pk, is_active=True).select_related("user").first()
+        if op is None:
+            return Response({"detail": "Operator tapılmadı."}, status=404)
+        if not (can_view_operators_page(request.user) or op.user_id == request.user.id):
+            raise PermissionDenied("İcazəniz yoxdur.")
+        st = request.query_params.get("status") or ""
+        return Response({"operator_id": op.id, "results": operator_works(op.user, st)})

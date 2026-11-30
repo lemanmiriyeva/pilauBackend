@@ -12,7 +12,7 @@ class SignerLeadershipTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user("adm", "a@x.az", "pw", is_staff=True, is_superuser=True)
         self.leader = User.objects.create_user("nazir", "n@x.az", "pw", first_name="Ad", last_name="Soyad",
-                                               rehber_kadr=True)
+                                               can_sign=True)
         self.other = User.objects.create_user("oper", "o@x.az", "pw", is_staff=True)
         self.client.force_authenticate(self.admin)
 
@@ -22,7 +22,7 @@ class SignerLeadershipTests(APITestCase):
             "signer_user": signer,
         }, format="json")
 
-    def test_only_leadership_can_be_signer(self):
+    def test_only_can_sign_user_can_be_signer(self):
         self.assertEqual(self._put(self.other.id).status_code, 400)
         r = self._put(self.leader.id)
         self.assertEqual(r.status_code, 200, r.content)
@@ -51,7 +51,7 @@ class SignerByPositionTests(APITestCase):
         org = Organization.objects.create(full_name="MSN", voen="1000000066")
         dept = OrganizationDepartment.objects.create(organization=org, name="Rəhbərlik")
         pos = OrganizationPosition.objects.create(organization=org, department=dept, name="Nazir müavini")
-        deputy = User.objects.create_user("muavin", "m@x.az", "pw", first_name="Ə", last_name="M", position=pos)
+        deputy = User.objects.create_user("muavin", "m@x.az", "pw", first_name="Ə", last_name="M", position=pos, can_sign=True)
         root = User.objects.create_user("root", "r@x.az", "pw", is_staff=True, is_superuser=True)
         self.client.force_authenticate(root)
         rows = self.client.get("/api/workflow/workflow-config/").json()

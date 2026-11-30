@@ -143,23 +143,37 @@ class UserSerializer(serializers.ModelSerializer):
             "id_card_serial",
             "is_org_admin",
             "rehber_kadr",
+            "can_sign",
+            "on_leave",
+            "leave_until",
             "is_staff",
             "is_active",
             "is_locked",
             "totp_confirmed",
             "date_joined",
         ]
-        read_only_fields = ["id", "is_org_admin", "rehber_kadr", "is_staff", "is_locked", "totp_confirmed", "date_joined"]
+        read_only_fields = ["id", "is_org_admin", "rehber_kadr", "can_sign", "on_leave", "leave_until", "is_staff", "is_locked", "totp_confirmed", "date_joined"]
+
+def _validate_can_sign(attrs, instance=None):
+    """İmza hüququ yalnız MSN işçilərinə verilə bilər."""
+    if not attrs.get("can_sign"):
+        return
+    from organizations.models import Organization
+    organization = attrs.get("organization", instance.organization if instance else None)
+    if not organization or organization.code != Organization.CODE_MSN:
+        raise serializers.ValidationError({"can_sign": "İmza hüququ yalnız MSN işçilərinə verilə bilər."})
 
 
 class UserListSerializer(serializers.ModelSerializer):
     """İnzibatçı Paneli -> İstifadəçilər siyahısı (Image 2) üçün."""
     full_name = serializers.SerializerMethodField()
     organization_name = serializers.CharField(source="organization.full_name", read_only=True, default="")
+    is_on_leave = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = User
         fields = [
+            "is_on_leave",
             "id",
             "full_name",
             "first_name",
@@ -176,6 +190,9 @@ class UserListSerializer(serializers.ModelSerializer):
             "id_card_serial",
             "is_org_admin",
             "rehber_kadr",
+            "can_sign",
+            "on_leave",
+            "leave_until",
             "is_active",
             "is_locked",
             "date_joined",
@@ -214,6 +231,9 @@ class CreateUserSerializer(serializers.ModelSerializer):
             "id_card_serial",
             "is_org_admin",
             "rehber_kadr",
+            "can_sign",
+            "on_leave",
+            "leave_until",
             "password",
             "modules",
             "approver_doc_types",
@@ -225,6 +245,7 @@ class CreateUserSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
+        _validate_can_sign(attrs)
         organization = attrs.get("organization")
         department = attrs.get("department")
         position = attrs.get("position")
@@ -270,15 +291,19 @@ class UserAdminUpdateSerializer(serializers.ModelSerializer):
             "id_card_serial",
             "is_org_admin",
             "rehber_kadr",
+            "can_sign",
+            "on_leave",
+            "leave_until",
             "is_active",
             "approver_doc_types",
         ]
         extra_kwargs = {field: {"required": False} for field in [
             "first_name", "last_name", "email", "phone", "organization",
-            "fin_kod", "id_card_serial", "is_org_admin", "rehber_kadr", "is_active",
+            "fin_kod", "id_card_serial", "is_org_admin", "rehber_kadr", "can_sign", "on_leave", "leave_until", "is_active",
         ]}
 
     def validate(self, attrs):
+        _validate_can_sign(attrs, self.instance)
         organization = attrs.get(
             "organization",
             self.instance.organization if self.instance else None

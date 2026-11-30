@@ -29,15 +29,17 @@ from licenses.serializers import (
     PermitDocumentListSerializer,
     SignCertificateSerializer,
 )
-from workflow.models import DocumentWorkflowConfig, OrgReviewerPermission
+from workflow.models import ApproverPermission, DocumentWorkflowConfig
 from workflow.notify import (
     notify_certificate_ready,
     notify_certificate_signed,
-    notify_stage1_reviewers,
     notify_stage2_reviewer,
+    notify_stage3_signers,
 )
 from licenses.submission import missing_required_files, submit_if_complete
-from workflow.operators import is_main_admin, is_operator, review_document
+from workflow.operators import (
+    is_main_admin, is_operator, pending_for_operator, review_document,
+)
 
 
 
@@ -82,45 +84,32 @@ def _can_create_doc_type(user, doc_type: str) -> bool:
     return has_module_permission(user, module.id, "create")
 
 
-def _workflow_configs():
-    configs = {c.doc_type: c for c in DocumentWorkflowConfig.objects.all()}
-    # "istehsal"/"umumi_lisenziya" sənədləri də vahid "Lisenziya" konfiqurasiyasını istifadə edir.
-    main = configs.get(config_doc_type("xususi_lisenziya"))
-    if main:
-        for dt in APPROVAL_LISENZIYA_TYPES:
-            configs[dt] = main
-    return configs
-
-
 def _user_can_approve_document(user, document, config=None) -> bool:
     """Konkret sənədin hazırkı mərhələsini bu istifadəçi təsdiqləyə/rədd edə bilərmi?
 
-    Marşrutlama DocumentWorkflowConfig-dən gəlir (bax 'Təsdiq axını' ekranı):
-      - 1-ci mərhələ, rejim='qurum' (defolt): sənədin öz təşkilatının admini.
-      - 1-ci mərhələ, rejim='msn': yalnız config.stage1_user.
-      - 2-ci mərhələ: yalnız config.stage2_user (həmişə MSN tərəfindən təyin olunur).
+    3 mərhələ (qurum təsdiqi yoxdur):
+      - 1 Yoxlama  : operator (bax workflow.operators.review_document) - bu funksiya YOX.
+      - 2 Təsdiq   : həmin sənəd növü üzrə təsdiq hüququ (ApproverPermission) olan istifadəçilər.
+      - 3 İmzalama : imza hüququ (can_sign) olan MSN istifadəçiləri (məzuniyyətdə olmayan).
+    Baş admin (superuser) hər mərhələni edə bilər.
     """
     if user.is_superuser:
         return True
-    if config is None:
-        config = DocumentWorkflowConfig.objects.filter(doc_type=config_doc_type(document.doc_type)).first()
-
-    if document.approval_stage == 1:
-        if config and config.stage1_mode == "msn":
-            return bool(config.stage1_user_id) and config.stage1_user_id == user.id
-        return user.id in OrgReviewerPermission.eligible_user_ids(document.organization_id, config_doc_type(document.doc_type))
-
-    return bool(config) and config.stage2_user_id == user.id
+    if document.approval_stage == 2:
+        return ApproverPermission.objects.filter(
+            user=user, can_approve=True, doc_type=config_doc_type(document.doc_type),
+        ).exists()
+    if document.approval_stage == 3:
+        return bool(user.can_sign and user.is_active)
+    return False
 
 
 def _user_is_any_approver(user) -> bool:
-    """Sənədlərin siyahısını (bütün təşkilatlar üzrə) görməli olan istifadəçidirmi - yəni
-    hər hansı sənəd növü üzrə 1-ci (MSN rejimi) və ya 2-ci mərhələ icraçısı təyin edilibmi."""
+    """Sənədlərin siyahısını (bütün təşkilatlar üzrə) görməli olan istifadəçidirmi:
+    təsdiq hüququ və ya imza hüququ olan istifadəçi."""
     if user.is_superuser or user.is_staff:
         return True
-    return DocumentWorkflowConfig.objects.filter(
-        models.Q(stage1_user=user) | models.Q(stage2_user=user)
-    ).exists()
+    return bool(user.can_sign) or ApproverPermission.objects.filter(user=user, can_approve=True).exists()
 
 
 class LicenseCertificateView(viewsets.ReadOnlyModelViewSet):
@@ -385,34 +374,18 @@ class ReviewSummaryView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        from workflow.models import ApproverPermission, OrgReviewerPermission
-
         user = request.user
-        is_reviewer = bool(
-            user.is_superuser or user.is_staff
-            or OrgReviewerPermission.objects.filter(user=user, can_review=True).exists()
-            or ApproverPermission.objects.filter(user=user, can_approve=True).exists()
-            or _user_is_any_approver(user)
-        )
+        is_reviewer = bool(user.is_superuser or user.is_staff or _user_is_any_approver(user))
         can_operator_review = is_main_admin(user) or is_operator(user)
-        operator_pending = (
-            PermitDocument.objects.filter(status="yoxlamada").count() if can_operator_review else 0
-        )
-        counts = {1: 0, 2: 0}
+        operator_pending = pending_for_operator(user).count() if can_operator_review else 0
+        counts = {2: 0, 3: 0}
         if is_reviewer:
-            qs = PermitDocument.objects.filter(status="gozleyir")
-            if not (user.is_superuser or user.is_staff or _user_is_any_approver(user)):
-                org_ids = scoped_organization_ids(user)
-                qs = qs.filter(organization_id__in=org_ids) if org_ids else qs.none()
-            configs = _workflow_configs()
-            for doc in qs:
-                if doc.approval_stage in counts and (
-                    user.is_superuser or user.is_staff
-                    or _user_can_approve_document(user, doc, configs.get(doc.doc_type))
-                ):
+            for doc in PermitDocument.objects.filter(status="gozleyir", approval_stage__in=(2, 3)):
+                if _user_can_approve_document(user, doc):
                     counts[doc.approval_stage] += 1
-        return Response({"is_reviewer": is_reviewer, "stage1": counts[1], "stage2": counts[2],
-                         "total": counts[1] + counts[2], "is_operator": can_operator_review, "operator_pending": operator_pending})
+        return Response({"is_reviewer": is_reviewer, "stage1": operator_pending, "stage2": counts[2], "stage3": counts[3],
+                         "total": counts[2] + counts[3],
+                         "is_operator": can_operator_review, "operator_pending": operator_pending})
 
 
 class PermitDocumentViewSet(viewsets.ModelViewSet):
@@ -449,7 +422,8 @@ class PermitDocumentViewSet(viewsets.ModelViewSet):
 
         elif is_operator(user):
             qs = qs.filter(
-                models.Q(status="yoxlamada") | models.Q(operator_reviewed_by=user) | models.Q(created_by=user)
+                models.Q(id__in=pending_for_operator(user).values("id"))
+                | models.Q(operator_reviewed_by=user) | models.Q(created_by=user)
             )
 
         # 3. Qurum admini VƏ adi işçi -> öz təşkilatına (VƏ alt-təşkilatlarına) məxsus bütün
@@ -474,25 +448,16 @@ class PermitDocumentViewSet(viewsets.ModelViewSet):
             except (TypeError, ValueError):
                 return qs.none()
 
-            qs = qs.filter(
-                status="gozleyir",
-                approval_stage=stage
-            )
-
-            if not user.is_superuser and not user.is_staff:
-                configs = _workflow_configs()
-
-                allowed_ids = [
-                    doc.id
-                    for doc in qs
-                    if _user_can_approve_document(
-                        user,
-                        doc,
-                        configs.get(doc.doc_type)
-                    )
-                ]
-
-                qs = qs.filter(id__in=allowed_ids)
+            if stage == 1:
+                # Yoxlama mərhələsi: operatorun növbəsi
+                qs = qs.filter(id__in=pending_for_operator(user).values("id")) if (
+                    is_main_admin(user) or is_operator(user) or user.is_staff
+                ) else qs.none()
+            else:
+                qs = qs.filter(status="gozleyir", approval_stage=stage)
+                if not user.is_superuser and not user.is_staff:
+                    allowed_ids = [d.id for d in qs if _user_can_approve_document(user, d)]
+                    qs = qs.filter(id__in=allowed_ids)
 
         # ---------------------------------------------------------
         # Digər filterlər
@@ -531,8 +496,8 @@ class PermitDocumentViewSet(viewsets.ModelViewSet):
             return Response({"detail": "Bu sənəd artıq yoxlanılıb."}, status=400)
 
         certificate = document.approve_stage(request.user, request.data.get("comment", ""))
-        if document.status == "gozleyir" and document.approval_stage == 2:
-            notify_stage2_reviewer(document)
+        if document.status == "gozleyir" and document.approval_stage == 3:
+            notify_stage3_signers(document)
         elif document.status == "aktiv" and certificate:
             notify_certificate_ready(document, certificate)
         out = PermitDocumentDetailSerializer(document, context={"request": request})

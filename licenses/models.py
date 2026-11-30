@@ -8,10 +8,13 @@ from licenses.field_schema import (
 )
 
 
+# 3 mərhələ: 1 - Yoxlama (operator), 2 - Təsdiq (təsdiq hüququ olanlar), 3 - İmzalama (imza hüququ olanlar).
 APPROVAL_STAGE_CHOICES = (
-    (1, "1-ci mərhələ"),
-    (2, "2-ci mərhələ"),
+    (1, "Yoxlama"),
+    (2, "Təsdiq"),
+    (3, "İmzalama"),
 )
+APPROVAL_STAGE_LABELS = {1: "Yoxlama", 2: "Təsdiq", 3: "İmzalama"}
 
 
 class ApprovalSettings(models.Model):
@@ -110,6 +113,12 @@ class PermitDocument(models.Model):
     )
     stage2_approved_at = models.DateTimeField(null=True, blank=True)
     stage2_comment = models.TextField("2-ci mərhələ qeydi", blank=True)
+    stage3_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="stage3_approved_documents",
+    )
+    stage3_approved_at = models.DateTimeField(null=True, blank=True)
+    stage3_comment = models.TextField("3-cü mərhələ (imza) qeydi", blank=True)
     rejected_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True,
         on_delete=models.SET_NULL, related_name="rejected_documents",
@@ -188,37 +197,26 @@ class PermitDocument(models.Model):
             LicenseCertificate.objects.create(permit_document=self, form_data=self.form_data)
 
     def approve_stage(self, user, comment: str = "") -> "LicenseCertificate | None":
-
-        from workflow.models import DocumentWorkflowConfig, OrgStage2Setting
-
+        """Cari mərhələni təsdiqləyir (operator yoxlamasından SONRA):
+          2 - Təsdiq   -> 3 - İmzalama
+          3 - İmzalama -> sənəd 'aktiv' olur və rəsmi sənəd (sertifikat) yaranır.
+        1-ci mərhələ (Yoxlama) operator tərəfindən workflow.operators.review_document ilə keçilir."""
         now = timezone.now()
         certificate = None
-        if self.approval_stage == 1:
-            self.stage1_approved_by = user
-            self.stage1_approved_at = now
-            self.stage1_comment = comment
-            self.approval_stage = 2
-
-            config = DocumentWorkflowConfig.objects.filter(doc_type=config_doc_type(self.doc_type)).first()
-            msn_stage2_disabled = bool(config and not config.stage2_enabled)
-
-            if msn_stage2_disabled:
-                self.status = "aktiv"
-                self.stage2_comment = (
-                    "2-ci mərhələ Nazirlik admini tərəfindən bu kateqoriya üçün söndürülüb - "
-                    "avtomatik keçildi."
-                )
-            elif OrgStage2Setting.is_skipped(self.organization_id, config_doc_type(self.doc_type)):
-                self.status = "aktiv"
-                self.stage2_comment = (
-                    "2-ci mərhələ təşkilat admini tərəfindən bu kateqoriya üçün söndürülüb - "
-                    "avtomatik keçildi."
-                )
-        else:
+        if self.approval_stage == 2:
             self.stage2_approved_by = user
             self.stage2_approved_at = now
             self.stage2_comment = comment
+            self.approval_stage = 3
+        elif self.approval_stage == 3:
+            self.stage3_approved_by = user
+            self.stage3_approved_at = now
+            self.stage3_comment = comment
+            if not self.signer_id:
+                self.signer = user
             self.status = "aktiv"
+        else:
+            raise ValueError("Bu mərhələ təsdiq ilə keçilmir (operator yoxlaması).")
         self.save()
 
         if self.status == "aktiv":
