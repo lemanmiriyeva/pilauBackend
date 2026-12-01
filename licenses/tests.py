@@ -259,3 +259,23 @@ class DesignatedApproverTests(ThreeStageFlowTests):
         self.approver.save()
         self.assertTrue(can(other, doc))           # seçilmiş şəxs məzuniyyətdə - hüququ olan hamı
         self.assertFalse(can(self.approver, doc))
+
+
+class HistoryTests(ThreeStageFlowTests):
+    def test_document_history_and_activity_log(self):
+        doc = self._doc(self.op1)
+        self._client(self.op1).post(f"/api/licenses/permit-documents/{doc.id}/operator-review/", {"decision": "ugurlu"}, format="json")
+        self._client(self.approver).post(f"/api/licenses/permit-documents/{doc.id}/approve/")
+        r = self._client(self.root).get(f"/api/licenses/permit-documents/{doc.id}/history/")
+        self.assertEqual(r.status_code, 200, r.content)
+        labels = [e["label"] for e in r.json()["results"]]
+        self.assertIn("Sənəd yaradıldı", labels)
+        self.assertIn("Yoxlama: uğurlu", labels)
+        self.assertIn("Təsdiq edildi", labels)
+
+        # Hərəkət tarixçəsi: yalnız operator yox, adi istifadəçinin (təsdiq edən) əməliyyatı da yazılır
+        from audit.models import OperatorActivity
+        self.assertTrue(OperatorActivity.objects.filter(operator=self.approver, action="permit.approve").exists())
+        rows = self._client(self.root).get("/api/audit/history/?only_changes=1").json()
+        self.assertGreaterEqual(rows["total"], 2)
+        self.assertEqual(self._client(self.approver).get("/api/audit/history/").status_code, 403)

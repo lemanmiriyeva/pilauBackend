@@ -585,6 +585,43 @@ class PermitDocumentViewSet(viewsets.ModelViewSet):
         data["submitted"] = submitted
         return Response(data)
 
+    @action(detail=True, methods=["get"], url_path="history")
+    def history(self, request, pk=None):
+        """Sənədin hərəkət tarixçəsi (zaman xətti): yaradılma, göndərilmə, yoxlama, təsdiq, imza, rədd, dəyişikliklər."""
+        doc = self.get_object()
+
+        def who(u):
+            return (f"{u.first_name} {u.last_name}".strip() or u.username) if u else ""
+
+        ev = []
+
+        def add(at, label, user, comment="", kind="info"):
+            if at:
+                ev.append({"at": at, "label": label, "user": who(user), "comment": comment or "", "kind": kind})
+
+        add(doc.created_at, "Sənəd yaradıldı", doc.created_by)
+        add(doc.submitted_at, "Yoxlamaya göndərildi", None)
+        if doc.operator_decision:
+            ok = doc.operator_decision == "ugurlu"
+            add(doc.operator_reviewed_at, "Yoxlama: uğurlu" if ok else "Yoxlama: imtina",
+                doc.operator_reviewed_by if request.user.is_staff or request.user.is_superuser else None,
+                doc.operator_comment, "ok" if ok else "bad")
+        add(doc.stage2_approved_at, "Təsdiq edildi", doc.stage2_approved_by, doc.stage2_comment, "ok")
+        add(doc.stage3_approved_at, "İmzalandı (aktiv oldu)", doc.stage3_approved_by, doc.stage3_comment, "ok")
+        if doc.status == "legv":
+            add(doc.rejected_at, "Rədd edildi / ləğv olundu", doc.rejected_by, doc.rejection_reason, "bad")
+
+        from audit.models import OperatorActivity
+        edits = OperatorActivity.objects.filter(
+            object_type="permit_document", object_id=doc.id, status_code__lt=400,
+            action__in=("permit.put", "permit.patch", "permit.upload_files", "permit.delete"),
+        )
+        for a in edits:
+            add(a.created_at, a.action_label, None, "", "info")
+            ev[-1]["user"] = a.operator_name
+        ev.sort(key=lambda e: e["at"])
+        return Response({"results": ev})
+
     @action(detail=True, methods=["post"], url_path="operator-review")
     def operator_review(self, request, pk=None):
         document = self.get_object()

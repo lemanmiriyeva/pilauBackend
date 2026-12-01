@@ -34,7 +34,8 @@ class AuditLog(models.Model):
 class OperatorActivity(models.Model):
     OBJECT_TYPES = (
         ("permit_document", "İcazə / lisenziya sənədi"), ("certificate", "Sertifikat"),
-        ("organization", "Təşkilat"), ("nomenclature", "Nomenklatura"), ("other", "Digər"),
+        ("organization", "Təşkilat"), ("nomenclature", "Nomenklatura"),
+        ("user", "İstifadəçi"), ("workflow", "Təsdiq axını / operatorlar"), ("other", "Digər"),
     )
     operator = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
                                  on_delete=models.SET_NULL, related_name="operator_activities")
@@ -55,8 +56,8 @@ class OperatorActivity(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        verbose_name = "Operator fəaliyyəti"
-        verbose_name_plural = "Operator fəaliyyət jurnalı"
+        verbose_name = "Hərəkət tarixçəsi qeydi"
+        verbose_name_plural = "Hərəkət tarixçəsi"
         ordering = ["-created_at", "-id"]
         indexes = [
             models.Index(fields=["operator", "created_at"]),

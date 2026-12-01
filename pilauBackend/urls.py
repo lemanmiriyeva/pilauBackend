@@ -10,6 +10,7 @@ urlpatterns = [
     path("api/permissions/", include("permissions_module.urls")),
     path("api/licenses/", include("licenses.urls")),
     path("api/workflow/", include("workflow.urls")),
+    path("api/audit/", include("audit.urls")),
 ]
 
 if settings.DEBUG:

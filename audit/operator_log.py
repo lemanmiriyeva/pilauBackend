@@ -1,7 +1,7 @@
-"""MSN operatorlarının fəaliyyət jurnalı.
+"""Hərəkət tarixçəsi (fəaliyyət jurnalı) - BÜTÜN daxil olmuş istifadəçilər üçün.
 
-Operatorun /api/licenses/ və /api/organizations/ (təşkilat, nomenklatura, sənədlər...) altındakı
-sorğuları oxunaqlı 'fəaliyyət' qeydinə çevrilir:
+/api/licenses/, /api/organizations/, /api/workflow/, /api/permissions/ və istifadəçi idarəetməsi
+(/api/auth/admin/users/) altındakı sorğular oxunaqlı 'fəaliyyət' qeydinə çevrilir:
   - dəyişdirən sorğular (POST/PUT/PATCH/DELETE) həmişə yazılır (uğursuz cəhdlər də, status kodu ilə);
   - baxış (GET) yalnız konkret obyektə (yolunda nömrə olan) yazılır, siyahı sorğuları yox;
     eyni obyektə 5 dəqiqə ərzində təkrar baxış bir dəfə yazılır (səs-küyün qarşısı).
@@ -14,7 +14,11 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-LOGGED_PREFIXES = ("/api/licenses/", "/api/organizations/")
+LOGGED_PREFIXES = (
+    "/api/licenses/", "/api/organizations/", "/api/workflow/", "/api/permissions/", "/api/auth/admin/users/",
+)
+# Səs-küy yaradan, tarixçəyə aid olmayan yollar
+IGNORED_MARKERS = ("notifications", "review-summary", "signer-candidates", "my-modules")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 GET_DEDUP_MINUTES = 5
 MAX_BODY_BYTES = 20000
@@ -22,6 +26,7 @@ MAX_DETAIL_CHARS = 2500
 SENSITIVE_KEYS = ("password", "token", "otp", "secret", "code", "pin")
 
 RE_PERMIT = re.compile(r"^/api/licenses/permit-documents/(?:(?P<id>\d+)/(?:(?P<sub>[a-z\-]+)/)?)?$")
+RE_USER = re.compile(r"^/api/auth/admin/users/(?:(?P<id>\d+)/|(?P<sub>[a-z\-]+)/)?$")
 RE_CERT = re.compile(r"^/api/licenses/certificates/(?:(?P<id>\d+)/(?:(?P<sub>[a-z\-]+)/)?)?$")
 RE_ORG_ITEM = re.compile(
     r"^/api/organizations/(?P<res>nomenclature|equipment|subordinates|activity-documents)/(?P<id>\d+)/(?:(?P<sub>[a-z\-]+)/)?$"
@@ -50,7 +55,9 @@ def classify(method: str, path: str, body: dict, response_data) -> dict | None:
         if doc_id is None and method == "POST":
             code, label = "permit.create", "Yeni sənəd yaratdı"
         elif sub == "approve":
-            code, label = "permit.approve", "Sənədi təsdiq etdi"
+            code = "permit.approve"
+            rd = response_data or {}
+            label = "Sənədi imzaladı (aktiv oldu)" if rd.get("status") == "aktiv" else "Sənədi təsdiq etdi"
         elif sub == "reject":
             code, label = "permit.reject", "Sənədi rədd etdi"
         elif sub == "operator-review":
@@ -102,6 +109,32 @@ def classify(method: str, path: str, body: dict, response_data) -> dict | None:
         # Nomenklatura siyahısı (konkret qeyd yox): object_id boş, təşkilat 'organization' sahəsindədir
         return {"object_type": otype, "object_id": sid if otype == "nomenclature" else org_id,
                 "org_id": org_id, "code": code, "label": label}
+
+    m = RE_USER.match(path)
+    if m:
+        uid = int(m.group("id")) if m.group("id") else None
+        sub = m.group("sub") or ""
+        if sub == "create":
+            code, label = "user.create", "Yeni istifadəçi yaratdı"
+        elif sub in ("unlock", "reset-totp"):
+            code, label = f"user.{sub}", {"unlock": "İstifadəçi blokunu açdı", "reset-totp": "İstifadəçinin TOTP-ni sıfırladı"}[sub]
+        else:
+            code, label = f"user.{method.lower()}", f"İstifadəçi: {verb}"
+        return {"object_type": "user", "object_id": uid, "org_id": None, "code": code, "label": label}
+
+    if path.startswith("/api/workflow/"):
+        sub = path[len("/api/workflow/"):].strip("/") or "workflow"
+        labels = {
+            "config": "Təsdiq axını tənzimləməsi", "operators": "Operator idarəetməsi",
+            "operator-queue": "Operator növbəsi",
+        }
+        name = labels.get(sub.split("/")[0], f"Təsdiq axını ({sub})")
+        return {"object_type": "workflow", "object_id": None, "org_id": None,
+                "code": f"workflow.{method.lower()}", "label": f"{name}: {verb}"}
+
+    if path.startswith("/api/permissions/"):
+        return {"object_type": "other", "object_id": None, "org_id": None,
+                "code": f"permissions.{method.lower()}", "label": f"İcazələr: {verb}"}
     return None
 
 
@@ -169,7 +202,7 @@ def _object_info(info: dict) -> tuple:
 
 
 def log_operator_request(request, response, body_bytes):
-    """Middleware-dən çağırılır. Operator deyilsə və ya sorğu tanınmırsa heç nə yazmır."""
+    """Middleware-dən çağırılır. Daxil olmamış istifadəçi və ya tanınmayan sorğu yazılmır."""
     path = request.path
     if not path.startswith(LOGGED_PREFIXES):
         return
@@ -177,8 +210,7 @@ def log_operator_request(request, response, body_bytes):
     if not user or not user.is_authenticated:
         return
 
-    from workflow.models import MsnOperator
-    if not MsnOperator.objects.filter(user=user, is_active=True).exists():
+    if any(mark in path for mark in IGNORED_MARKERS):
         return
 
     from audit.models import OperatorActivity
